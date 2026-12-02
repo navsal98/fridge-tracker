@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fridge Tracker</title>
+<style>
+  :root { --bg:#f4f6f3; --card:#fff; --ink:#1f2a24; --muted:#66706a; --line:#e2e7e3; --green:#2f7d4f; --amber:#b26b00; --red:#b3261e; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--green); color:#fff; padding:16px; }
+  header h1 { margin:0; font-size:20px; } header p { margin:2px 0 0; opacity:.85; font-size:13px; }
+  nav { display:flex; gap:4px; overflow-x:auto; padding:8px 12px; background:var(--card); border-bottom:1px solid var(--line); position:sticky; top:0; }
+  nav button { background:none; border:none; padding:8px 12px; border-radius:20px; font:inherit; color:var(--muted); white-space:nowrap; cursor:pointer; }
+  nav button.on { background:#e5f1e9; color:var(--green); font-weight:600; }
+  main { max-width:760px; margin:0 auto; padding:12px 16px 40px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-bottom:10px; }
+  .item { display:flex; justify-content:space-between; gap:10px; align-items:center; }
+  .item .meta { color:var(--muted); font-size:13px; }
+  .badge { font-size:12px; padding:2px 8px; border-radius:10px; font-weight:600; white-space:nowrap; }
+  .expired { background:#fbe4e2; color:var(--red); } .today { background:#fdecd2; color:var(--amber); }
+  .soon { background:#fff4dc; color:var(--amber); } .ok { background:#e5f1e9; color:var(--green); }
+  .actions { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; }
+  .actions button, form button { font:inherit; font-size:13px; padding:6px 10px; border-radius:8px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  .actions button.eat { border-color:var(--green); color:var(--green); }
+  form { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
+  form label { font-size:13px; color:var(--muted); display:flex; flex-direction:column; gap:4px; }
+  form input, form select { font:inherit; padding:8px; border:1px solid var(--line); border-radius:8px; width:100%; min-width:0; }
+  form input[type=checkbox] { width:auto; }
+  form .full { grid-column:1 / -1; }
+  form button[type=submit] { background:var(--green); color:#fff; border:none; padding:10px; }
+  .stats { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; }
+  .stat b { display:block; font-size:24px; } .muted { color:var(--muted); font-size:13px; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<header><h1>Fridge Tracker</h1><p id="sub">What to eat first, what to buy, and how much gets thrown away.</p></header>
+<nav id="tabs">
+  <button data-tab="first" class="on">Eat first</button>
+  <button data-tab="all">Everything</button>
+  <button data-tab="add">Add</button>
+  <button data-tab="meals">Meal ideas</button>
+  <button data-tab="shop">Shopping</button>
+  <button data-tab="stats">Stats</button>
+</nav>
+<main>
+  <section id="first"></section>
+  <section id="all" class="hidden"></section>
+  <section id="add" class="hidden">
+    <div class="card">
+      <form id="addForm">
+        <label class="full">Item<input name="name" required placeholder="e.g. Greek yoghurt" autocomplete="off"></label>
+        <label>Quantity<input name="quantity" type="number" step="any" value="1" min="0.01"></label>
+        <label>Unit<select name="unit"><option>pcs</option><option>g</option><option>kg</option><option>ml</option><option>l</option><option>pack</option></select></label>
+        <label>Where<select name="location"><option>fridge</option><option>freezer</option><option>pantry</option></select></label>
+        <label>Date on pack (optional)<input name="expires_on" type="date"></label>
+        <label>Price (optional)<input name="price" type="number" step="0.01" min="0"></label>
+        <label style="flex-direction:row;align-items:center;gap:6px"><input name="staple" type="checkbox"> Re-buy when finished</label>
+        <p id="guess" class="muted full"></p>
+        <button type="submit" class="full">Add to inventory</button>
+      </form>
+    </div>
+  </section>
+  <section id="meals" class="hidden"></section>
+  <section id="shop" class="hidden"></section>
+  <section id="stats" class="hidden"></section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const api = async (path, opts = {}) => {
+  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  if (!r.ok) { const e = await r.json().catch(() => ({})); alert(e.detail ? JSON.stringify(e.detail) : r.statusText); throw new Error(r.status); }
+  return r.headers.get("content-type")?.includes("json") ? r.json() : r.text();
+};
+const post = (path, body = {}) => api(path, { method: "POST", body: JSON.stringify(body) });
+const label = (i) => i.days_left < 0 ? `${-i.days_left}d past` : i.days_left === 0 ? "today" : `${i.days_left}d left`;
+
+function itemCard(i) {
+  return `<div class="card"><div class="item"><div><b>${esc(i.name)}</b>
+    <div class="meta">${i.quantity} ${esc(i.unit)} · ${esc(i.location)}${i.opened ? " · opened" : ""} · ${esc(i.expires_on)}${i.expiry_source === "estimated" ? " (est.)" : ""}</div></div>
+    <span class="badge ${i.status}">${label(i)}</span></div>
+    <div class="actions">
+      <button class="eat" onclick="act(${i.id},'consume')">Eaten</button>
+      <button onclick="act(${i.id},'discard')">Binned</button>
+      ${i.opened ? "" : `<button onclick="act(${i.id},'open')">Opened</button>`}
+      ${i.location === "freezer" ? "" : `<button onclick="freeze(${i.id})">Freeze</button>`}
+    </div></div>`;
+}
+
+async function act(id, what) { await post(`/api/items/${id}/${what}`, what === "open" ? undefined : {}); refresh(); }
+async function freeze(id) { await post(`/api/items/${id}/move`, { location: "freezer" }); refresh(); }
+
+async function refresh() {
+  const [first, all, meals, shop, stats] = await Promise.all([
+    api("/api/use-first"), api("/api/items"), api("/api/recipes"), api("/api/shopping"), api("/api/stats"),
+  ]);
+  $("#first").innerHTML = first.length ? first.map(itemCard).join("") : '<div class="card">Nothing close to its date. Nice.</div>';
+  const groups = ["fridge", "freezer", "pantry"].map((loc) => {
+    const rows = all.filter((i) => i.location === loc);
+    return rows.length ? `<h3>${loc[0].toUpperCase() + loc.slice(1)} (${rows.length})</h3>` + rows.map(itemCard).join("") : "";
+  });
+  $("#all").innerHTML = groups.join("") || '<div class="card">Empty. Add something.</div>';
+  $("#meals").innerHTML = meals.length ? meals.map((m) => `<div class="card"><b>${esc(m.recipe)}</b> <span class="muted">${m.minutes} min</span>
+      <div class="meta">Uses: ${m.uses.map(esc).join(", ")}${m.missing.length ? `<br>Also need: ${m.missing.map(esc).join(", ")}` : ""}</div></div>`).join("")
+    : '<div class="card">Add some food to get ideas.</div>';
+  $("#shop").innerHTML = `<div class="card"><form id="shopForm" style="grid-template-columns:1fr auto"><input name="name" placeholder="Add to list" required><button type="submit">Add</button></form></div>` +
+    (shop.length ? shop.map((s) => `<div class="card item"><span>${esc(s.name)} <span class="muted">${esc(s.reason)}</span></span><button onclick="tick(${s.id})">Got it</button></div>`).join("") : '<p class="muted">List is empty.</p>');
+  $("#shopForm").onsubmit = async (e) => { e.preventDefault(); await post("/api/shopping", { name: e.target.name.value }); refresh(); };
+  const w = stats.waste, inv = stats.inventory;
+  $("#stats").innerHTML = `<div class="stats">
+    <div class="card stat"><b>${inv.total}</b><span class="muted">items at home</span></div>
+    <div class="card stat"><b>${(inv.by_status.expired || 0) + (inv.by_status.today || 0) + (inv.by_status.soon || 0)}</b><span class="muted">to eat soon</span></div>
+    <div class="card stat"><b>${Math.round((1 - w.waste_rate) * 100)}%</b><span class="muted">used up, last ${w.period_days} days</span></div>
+    <div class="card stat"><b>€${w.value_wasted.toFixed(2)}</b><span class="muted">thrown away, last ${w.period_days} days</span></div></div>
+    ${w.most_wasted_categories.length ? `<p class="muted">Most binned: ${w.most_wasted_categories.map(([c, n]) => `${esc(c.replace("_", " "))} (${n})`).join(", ")}</p>` : ""}`;
+  $("#sub").textContent = first.length ? `${first.length} item(s) to eat first` : "Everything is within date";
+}
+
+async function tick(id) { await post(`/api/shopping/${id}/done`); refresh(); }
+
+document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x === b));
+  document.querySelectorAll("main > section").forEach((s) => s.classList.toggle("hidden", s.id !== b.dataset.tab));
+});
+
+const form = $("#addForm");
+form.name.oninput = async () => {
+  if (form.name.value.length < 3) { $("#guess").textContent = ""; return; }
+  const g = await api(`/api/guess?name=${encodeURIComponent(form.name.value)}&location=${form.location.value}`);
+  $("#guess").textContent = `Looks like ${g.category.replace("_", " ")}. Without a date it keeps about ${g.shelf_life_days} days in the ${form.location.value}.`;
+};
+form.onsubmit = async (e) => {
+  e.preventDefault();
+  const f = new FormData(form);
+  const body = { name: f.get("name"), quantity: +f.get("quantity"), unit: f.get("unit"), location: f.get("location"), staple: f.get("staple") === "on" };
+  if (f.get("expires_on")) body.expires_on = f.get("expires_on");
+  if (f.get("price")) body.price = +f.get("price");
+  await post("/api/items", body);
+  form.reset(); $("#guess").textContent = ""; refresh();
+  document.querySelector('[data-tab="all"]').click();
+};
+refresh();
+</script>
+</body>
+</html>
